@@ -11,7 +11,12 @@ import ru.letotam.ddterm.files.LocalFiles
 import ru.letotam.ddterm.files.RemoteEntry
 import ru.letotam.ddterm.files.TextFiles
 import ru.letotam.ddterm.ssh.Connector
+import ru.letotam.ddterm.data.Snippet
 import ru.letotam.ddterm.ui.EditorScreen
+import ru.letotam.ddterm.ui.ImportActions
+import ru.letotam.ddterm.ui.ImportScreen
+import ru.letotam.ddterm.ui.SnippetEditScreen
+import ru.letotam.ddterm.ui.SnippetsScreen
 import ru.letotam.ddterm.ui.FilesActions
 import ru.letotam.ddterm.ui.FilesScreen
 import ru.letotam.ddterm.ui.TerminalPane
@@ -68,6 +73,9 @@ class MainActivity : ComponentActivity() {
         data object Keys : Screen()
         data class Term(val sessionId: Int) : Screen()
         data class Files(val host: Host, val back: Screen) : Screen()
+        data class Snippets(val back: Screen) : Screen()
+        data class EditSnippet(val snippet: Snippet?, val back: Screen) : Screen()
+        data object Import : Screen()
         data class Editor(val host: Host, val path: String, val back: Screen) : Screen()
     }
 
@@ -115,6 +123,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val importActions = object : ImportActions {
+        override fun pickFolder(cb: (Uri) -> Unit) = filesActions.pickFolder(cb)
+        override fun pickText(cb: (String) -> Unit) { pickedText = cb; pickFile.launch(arrayOf("*/*")) }
+        override fun clipboardText(): String? =
+            getSystemService(ClipboardManager::class.java).primaryClip
+                ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString()
+        override fun readFolder(uri: Uri): List<Pair<String, String>> =
+            LocalFiles.walkTree(this@MainActivity, uri)
+                .filter { !it.isDir && it.size in 1..64 * 1024 && !it.relPath.endsWith(".pub") }
+                .mapNotNull { src ->
+                    runCatching {
+                        contentResolver.openInputStream(src.uri)?.use { it.readBytes() }?.toString(Charsets.UTF_8)
+                    }.getOrNull()?.let { src.relPath.substringAfterLast('/') to it }
+                }
+        override fun unlock(action: () -> Unit) = unlockThen(action)
+        override fun toast(s: String) = this@MainActivity.toast(s)
+    }
+
     private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -140,6 +166,7 @@ class MainActivity : ComponentActivity() {
                 val keys by a.store.keys.collectAsState()
                 val sessions by a.sessions.list.collectAsState()
                 val prompt by a.sessions.prompts.current.collectAsState()
+                val snippets by a.store.snippets.collectAsState()
 
                 Box(Modifier.fillMaxSize().background(Color(Palette.BACKGROUND)).safeDrawingPadding()) {
                     when (val s = screen) {
@@ -151,6 +178,8 @@ class MainActivity : ComponentActivity() {
                             onKeys = { screen = Screen.Keys },
                             onSession = { screen = Screen.Term(it.id) },
                             onFiles = { h -> openFiles(h, Screen.Hosts) },
+                            onSnippets = { screen = Screen.Snippets(Screen.Hosts) },
+                            onImport = { screen = Screen.Import },
                         )
                         is Screen.EditHost -> {
                             BackHandler { screen = Screen.Hosts }
@@ -205,6 +234,8 @@ class MainActivity : ComponentActivity() {
                                     onReconnect = { reconnect(it) },
                                     onNew = { screen = Screen.Hosts },
                                     onFiles = { openFiles(it.host, Screen.Term(it.id)) },
+                                    snippets = snippets,
+                                    onManageSnippets = { screen = Screen.Snippets(Screen.Term(cur.id)) },
                                 )
                             }
                         }
@@ -230,9 +261,33 @@ class MainActivity : ComponentActivity() {
                                         onReconnect = { reconnect(it) },
                                         modifier = Modifier.fillMaxSize(),
                                         autoKeyboard = false,
+                                        snippets = snippets,
+                                        onManageSnippets = { screen = Screen.Snippets(s) },
                                     )
                                 },
                             )
+                        }
+                        is Screen.Snippets -> {
+                            BackHandler { screen = s.back }
+                            SnippetsScreen(
+                                snippets = snippets, hosts = hosts,
+                                onEdit = { screen = Screen.EditSnippet(it, s) },
+                                onBack = { screen = s.back },
+                            )
+                        }
+                        is Screen.EditSnippet -> {
+                            BackHandler { screen = s.back }
+                            SnippetEditScreen(
+                                initial = s.snippet, hosts = hosts,
+                                knownTags = hosts.flatMap { it.tags }.distinct().sorted(),
+                                onSave = { a.store.saveSnippet(it); screen = s.back },
+                                onDelete = { a.store.deleteSnippet(it.id); screen = s.back },
+                                onBack = { screen = s.back },
+                            )
+                        }
+                        Screen.Import -> {
+                            BackHandler { screen = Screen.Hosts }
+                            ImportScreen(app = a, actions = importActions, onBack = { screen = Screen.Hosts })
                         }
                         is Screen.Editor -> EditorScreen(
                             app = a, host = s.host, path = s.path, toast = ::toast,

@@ -43,6 +43,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ru.letotam.ddterm.data.Snippet
 import ru.letotam.ddterm.ssh.SshSession
 import ru.letotam.ddterm.term.Key
 import ru.letotam.ddterm.term.Mods
@@ -58,6 +59,8 @@ fun TerminalScreen(
     onReconnect: (SshSession) -> Unit,
     onNew: () -> Unit,
     onFiles: (SshSession) -> Unit,
+    snippets: List<Snippet> = emptyList(),
+    onManageSnippets: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().background(Color(Palette.BACKGROUND))) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -86,7 +89,10 @@ fun TerminalScreen(
             IconButton(onClick = { onFiles(current) }) { Icon(Icons.Default.Folder, "Файлы", tint = Color(0xFFE0E0E0)) }
             IconButton(onClick = onNew) { Icon(Icons.Default.Add, "Новая сессия", tint = Color(0xFFE0E0E0)) }
         }
-        TerminalPane(current, fontSize, onFontSize, onClose, onReconnect, Modifier.weight(1f))
+        TerminalPane(
+            current, fontSize, onFontSize, onClose, onReconnect, Modifier.weight(1f),
+            snippets = snippets, onManageSnippets = onManageSnippets,
+        )
     }
 }
 
@@ -100,7 +106,10 @@ fun TerminalPane(
     onReconnect: (SshSession) -> Unit,
     modifier: Modifier = Modifier,
     autoKeyboard: Boolean = true,
+    snippets: List<Snippet> = emptyList(),
+    onManageSnippets: () -> Unit = {},
 ) {
+    var picking by remember { mutableStateOf(false) }
     var ctrl by remember { mutableStateOf(false) }
     var alt by remember { mutableStateOf(false) }
     var view by remember { mutableStateOf<TerminalView?>(null) }
@@ -150,8 +159,17 @@ fun TerminalPane(
             onText = { view?.sendText(it) },
             onPaste = { view?.paste() },
             onKeyboard = { view?.showKeyboard() },
+            onSnippets = { picking = true },
         )
     }
+
+    if (picking) SnippetPicker(
+        snippets = snippetsFor(snippets, current.host),
+        host = current.host,
+        onSend = { t, run -> view?.sendSnippet(t, run) },
+        onManage = onManageSnippets,
+        onDismiss = { picking = false },
+    )
 }
 
 /** Панель клавиш, которых нет на экранной клавиатуре. */
@@ -161,6 +179,7 @@ private fun ExtraKeys(
     onCtrl: () -> Unit, onAlt: () -> Unit,
     onKey: (Key) -> Unit, onText: (String) -> Unit,
     onPaste: () -> Unit, onKeyboard: () -> Unit,
+    onSnippets: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().background(Color(0xFF1C1C1C))) {
         Row(Modifier.fillMaxWidth()) {
@@ -172,6 +191,7 @@ private fun ExtraKeys(
             ExtraKey("↑", repeat = true) { onKey(Key.UP) }
             ExtraKey("END") { onKey(Key.END) }
             ExtraKey("PGUP", repeat = true) { onKey(Key.PAGE_UP) }
+            ExtraKey("≡") { onSnippets() }
             ExtraKey("⎘") { onPaste() }
         }
         Row(Modifier.fillMaxWidth()) {
@@ -183,6 +203,7 @@ private fun ExtraKeys(
             ExtraKey("↓", repeat = true) { onKey(Key.DOWN) }
             ExtraKey("→", repeat = true) { onKey(Key.RIGHT) }
             ExtraKey("PGDN", repeat = true) { onKey(Key.PAGE_DOWN) }
+            ExtraKey("*") { onText("*") }
             ExtraKey("⌨") { onKeyboard() }
         }
     }

@@ -62,6 +62,43 @@ class Keys(private val store: Store, private val vault: Vault) {
         return meta
     }
 
+    /** Результат проверки файла ключа без сохранения. */
+    sealed class Probe {
+        /** Открытый ключ «тип base64» — для поиска дубликатов. */
+        data class Ok(val publicId: String) : Probe()
+        data object NeedPassphrase : Probe()
+        data class Invalid(val reason: String) : Probe()
+    }
+
+    fun probe(text: String, passphrase: String?): Probe = try {
+        val provider = SSHClient().loadKeys(text.trim() + "\n", null, finder(passphrase))
+        val pub = provider.public
+        provider.private
+        Probe.Ok(hostKeyString(pub))
+    } catch (e: Exception) {
+        val locked = generateSequence<Throwable>(e) { it.cause }.any { it.message == NEED_PASS }
+        when {
+            locked && passphrase == null -> Probe.NeedPassphrase
+            passphrase != null -> Probe.Invalid("неверная парольная фраза или повреждённый ключ")
+            else -> Probe.Invalid(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Ключ с таким открытым ключом уже есть. */
+    fun existing(publicId: String): KeyMeta? =
+        store.keys.value.firstOrNull { it.publicKey.split(' ').take(2).joinToString(" ") == publicId }
+
+    /**
+     * Серверы из ssh_config, ждавшие ключ с файлом [fileName], получают
+     * его. Возвращает число привязанных серверов.
+     */
+    fun linkHosts(fileName: String, meta: KeyMeta): Int {
+        val waiting = store.hosts.value.filter { it.identityHint == fileName && it.keyId == null }
+        if (waiting.isEmpty()) return 0
+        store.saveHosts(waiting.map { it.copy(auth = AuthKind.KEY, keyId = meta.id, identityHint = null) })
+        return waiting.size
+    }
+
     fun delete(meta: KeyMeta) {
         vault.remove(meta.secret)
         vault.remove(meta.passphraseSecret)
@@ -94,11 +131,16 @@ class Keys(private val store: Store, private val vault: Vault) {
 
     private fun finder(pass: String?) = object : PasswordFinder {
         override fun reqPassword(resource: Resource<*>?): CharArray? =
-            pass?.toCharArray() ?: throw IllegalArgumentException("Ключ защищён паролем")
+            pass?.toCharArray() ?: throw IllegalArgumentException(NEED_PASS)
         override fun shouldRetry(resource: Resource<*>?) = false
     }
 
     companion object {
+        private const val NEED_PASS = "Ключ защищён паролем"
+
+        /** Похоже ли содержимое файла на закрытый ключ. */
+        fun looksPrivate(text: String) =
+            text.contains("PRIVATE KEY-----") || text.startsWith("PuTTY-User-Key-File")
         /** Открытый ключ строкой OpenSSH для authorized_keys. */
         fun openSsh(key: PublicKey, comment: String): String {
             val blob = Buffer.PlainBuffer().putPublicKey(key).compactData

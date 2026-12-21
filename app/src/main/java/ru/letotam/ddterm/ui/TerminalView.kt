@@ -330,6 +330,18 @@ class TerminalView(context: Context) : View(context) {
         toBottom()
     }
 
+    /**
+     * Сниппет: вставка как из буфера (многострочный не выполнится по
+     * строкам), с [run] — затем Enter.
+     */
+    fun sendSnippet(text: String, run: Boolean) {
+        val sess = session ?: return
+        val t = text.replace("\r\n", "\n").trimEnd('\n')
+        if (t.isNotEmpty()) sess.send(Input.paste(sess.terminal, t))
+        if (run) sess.send(Input.key(sess.terminal, Key.ENTER, Mods.NONE))
+        toBottom()
+    }
+
     private fun toBottom() {
         if (scroll != 0) { scroll = 0; invalidate() }
     }

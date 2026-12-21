@@ -18,11 +18,32 @@ data class Host(
     val user: String = "",
     val auth: AuthKind = AuthKind.PASSWORD,
     val keyId: String? = null,
+    /** Метки — для привязки сниппетов к группе серверов. */
+    val tags: List<String> = emptyList(),
+    /**
+     * Имя файла ключа из IdentityFile импортированного ssh_config, если
+     * такого ключа ещё нет: импорт ключей позже привяжет его по имени.
+     */
+    val identityHint: String? = null,
 ) {
     val title get() = name.ifBlank { "$user@$host" }
     val address get() = if (port == 22) "$user@$host" else "$user@$host:$port"
     /** Идентификатор пароля в [Vault]. */
     val passwordSecret get() = "pw:$id"
+}
+
+/** Сохранённая команда. */
+data class Snippet(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "",
+    val text: String = "",
+    /** Серверы, у которых сниппет показывается первым. */
+    val hostIds: List<String> = emptyList(),
+    /** Метки серверов, у которых сниппет показывается первым. */
+    val tags: List<String> = emptyList(),
+) {
+    val title get() = name.ifBlank { text.lineSequence().first() }
+    fun appliesTo(h: Host) = h.id in hostIds || h.tags.any { it in tags }
 }
 
 enum class KeyKind { ED25519, RSA, IMPORTED }
@@ -51,6 +72,8 @@ class Store(context: Context) {
     val hosts: StateFlow<List<Host>> = _hosts
     private val _keys = MutableStateFlow<List<KeyMeta>>(emptyList())
     val keys: StateFlow<List<KeyMeta>> = _keys
+    private val _snippets = MutableStateFlow<List<Snippet>>(emptyList())
+    val snippets: StateFlow<List<Snippet>> = _snippets
     private val known = mutableMapOf<String, String>()
 
     init {
@@ -69,10 +92,36 @@ class Store(context: Context) {
     @Synchronized
     fun deleteHost(id: String) {
         _hosts.value = _hosts.value.filterNot { it.id == id }
+        _snippets.value = _snippets.value.map { it.copy(hostIds = it.hostIds - id) }
         save()
     }
 
     fun host(id: String) = _hosts.value.firstOrNull { it.id == id }
+
+    /** Несколько серверов одной записью (импорт). */
+    @Synchronized
+    fun saveHosts(hs: List<Host>) {
+        val byId = hs.associateBy { it.id }
+        val updated = _hosts.value.map { byId[it.id] ?: it }
+        val ids = updated.map { it.id }.toSet()
+        _hosts.value = updated + hs.filter { it.id !in ids }
+        save()
+    }
+
+    @Synchronized
+    fun saveSnippet(sn: Snippet) {
+        val list = _snippets.value.toMutableList()
+        val i = list.indexOfFirst { it.id == sn.id }
+        if (i >= 0) list[i] = sn else list.add(sn)
+        _snippets.value = list
+        save()
+    }
+
+    @Synchronized
+    fun deleteSnippet(id: String) {
+        _snippets.value = _snippets.value.filterNot { it.id == id }
+        save()
+    }
 
     @Synchronized
     fun saveKey(k: KeyMeta) {
@@ -116,6 +165,8 @@ class Store(context: Context) {
                 user = it.optString("user"),
                 auth = runCatching { AuthKind.valueOf(it.optString("auth")) }.getOrDefault(AuthKind.PASSWORD),
                 keyId = it.optString("keyId").ifEmpty { null },
+                tags = it.optJSONArray("tags").strings(),
+                identityHint = it.optString("identityHint").ifEmpty { null },
             )
         }
         _keys.value = o.optJSONArray("keys").objects().map {
@@ -125,6 +176,15 @@ class Store(context: Context) {
                 kind = runCatching { KeyKind.valueOf(it.optString("kind")) }.getOrDefault(KeyKind.IMPORTED),
                 publicKey = it.optString("publicKey"),
                 created = it.optLong("created"),
+            )
+        }
+        _snippets.value = o.optJSONArray("snippets").objects().map {
+            Snippet(
+                id = it.getString("id"),
+                name = it.optString("name"),
+                text = it.optString("text"),
+                hostIds = it.optJSONArray("hostIds").strings(),
+                tags = it.optJSONArray("tags").strings(),
             )
         }
         o.optJSONObject("knownHosts")?.let { k -> k.keys().forEach { known[it] = k.getString(it) } }
@@ -137,6 +197,12 @@ class Store(context: Context) {
                 .put("id", it.id).put("name", it.name).put("host", it.host)
                 .put("port", it.port).put("user", it.user).put("auth", it.auth.name)
                 .put("keyId", it.keyId ?: "")
+                .put("tags", JSONArray(it.tags)).put("identityHint", it.identityHint ?: "")
+        }))
+        o.put("snippets", JSONArray(_snippets.value.map {
+            JSONObject()
+                .put("id", it.id).put("name", it.name).put("text", it.text)
+                .put("hostIds", JSONArray(it.hostIds)).put("tags", JSONArray(it.tags))
         }))
         o.put("keys", JSONArray(_keys.value.map {
             JSONObject()
@@ -148,6 +214,9 @@ class Store(context: Context) {
         tmp.writeText(o.toString(2))
         tmp.renameTo(file)
     }
+
+    private fun JSONArray?.strings(): List<String> =
+        if (this == null) emptyList() else (0 until length()).map { getString(it) }
 
     private fun JSONArray?.objects(): List<JSONObject> =
         if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }

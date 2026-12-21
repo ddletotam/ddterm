@@ -9,9 +9,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.SystemUpdateAlt
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -42,13 +44,17 @@ fun HostsScreen(
     onKeys: () -> Unit,
     onSession: (SshSession) -> Unit,
     onFiles: (Host) -> Unit,
+    onSnippets: () -> Unit,
+    onImport: () -> Unit,
 ) {
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("ddterm") },
                 actions = {
+                    IconButton(onClick = onSnippets) { Icon(Icons.Default.Code, "Сниппеты") }
                     IconButton(onClick = onKeys) { Icon(Icons.Default.Key, "Ключи") }
+                    IconButton(onClick = onImport) { Icon(Icons.Default.SystemUpdateAlt, "Импорт") }
                 },
             )
         },
@@ -58,7 +64,11 @@ fun HostsScreen(
     ) { pad ->
         if (hosts.isEmpty() && sessions.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.Center) {
-                Text("Добавьте сервер кнопкой +", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Добавьте сервер кнопкой + или импортируйте ~/.ssh/config кнопкой вверху.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(32.dp),
+                )
             }
             return@Scaffold
         }
@@ -81,7 +91,9 @@ fun HostsScreen(
                 ListItem(
                     modifier = Modifier.clickable { onConnect(h) },
                     headlineContent = { Text(h.title) },
-                    supportingContent = { Text(h.address) },
+                    supportingContent = {
+                        Text(h.address + if (h.tags.isNotEmpty()) "  " + h.tags.joinToString(" ") { "#$it" } else "")
+                    },
                     trailingContent = {
                         Row {
                             IconButton(onClick = { onFiles(h) }) { Icon(Icons.Default.Folder, "Файлы") }

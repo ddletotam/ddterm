@@ -60,6 +60,7 @@ fun HostEditScreen(
     var auth by remember { mutableStateOf(if (initial == null && keys.isNotEmpty()) AuthKind.KEY else base.auth) }
     var keyId by remember { mutableStateOf(base.keyId ?: keys.firstOrNull()?.id) }
     var savedPw by remember { mutableStateOf(hasSavedPassword) }
+    var tags by remember { mutableStateOf(base.tags.joinToString(", ")) }
 
     val portNum = port.toIntOrNull()
     val valid = address.isNotBlank() && user.isNotBlank() && portNum != null && portNum in 1..65535 &&
@@ -99,6 +100,10 @@ fun HostEditScreen(
                     isError = portNum == null || portNum !in 1..65535,
                 )
             }
+            OutlinedTextField(
+                tags, { tags = it }, Modifier.fillMaxWidth(),
+                label = { Text("Метки (через запятую, необязательно)") }, singleLine = true,
+            )
             Text("Вход", style = MaterialTheme.typography.labelLarge)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 SegmentedButton(
@@ -153,6 +158,8 @@ fun HostEditScreen(
                     onSave(base.copy(
                         name = name.trim(), host = address, port = portNum ?: 22, user = user,
                         auth = auth, keyId = if (auth == AuthKind.KEY) keyId else base.keyId,
+                        tags = parseTags(tags),
+                        identityHint = if (auth == AuthKind.KEY && keyId != null) null else base.identityHint,
                     ))
                 },
             ) { Text("Сохранить") }
