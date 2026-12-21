@@ -1,24 +1,17 @@
 package ru.letotam.ddterm.ssh
 
 import android.content.Context
-import android.content.Intent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import ru.letotam.ddterm.SessionService
 import ru.letotam.ddterm.data.Host
-import ru.letotam.ddterm.data.Keys
-import ru.letotam.ddterm.data.Store
-import ru.letotam.ddterm.data.Vault
 
 /**
- * Открытые сессии. Пока есть хоть одна, работает [SessionService] —
+ * Открытые сессии. Пока есть хоть одна, работает SessionService —
  * иначе система убьёт соединения, как только приложение уйдёт в фон.
  */
 class Sessions(
     private val context: Context,
-    private val store: Store,
-    private val vault: Vault,
-    private val keys: Keys,
+    private val connector: Connector,
     val prompts: Prompts,
 ) {
     private val _list = MutableStateFlow<List<SshSession>>(emptyList())
@@ -26,7 +19,7 @@ class Sessions(
     private var nextId = 1
 
     fun open(host: Host): SshSession {
-        val s = SshSession(nextId++, host, store, vault, keys, prompts)
+        val s = SshSession(nextId++, host, connector)
         _list.value = _list.value + s
         updateService()
         s.start()
@@ -48,9 +41,10 @@ class Sessions(
         updateService()
     }
 
+    /** Изменился список — App решает, нужен ли foreground-сервис. */
+    var onChanged: (() -> Unit)? = null
+
     private fun updateService() {
-        val i = Intent(context, SessionService::class.java)
-        if (_list.value.isEmpty()) context.stopService(i)
-        else context.startForegroundService(i)
+        onChanged?.invoke()
     }
 }

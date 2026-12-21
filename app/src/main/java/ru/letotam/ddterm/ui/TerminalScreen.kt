@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,12 +57,8 @@ fun TerminalScreen(
     onClose: (SshSession) -> Unit,
     onReconnect: (SshSession) -> Unit,
     onNew: () -> Unit,
+    onFiles: (SshSession) -> Unit,
 ) {
-    var ctrl by remember { mutableStateOf(false) }
-    var alt by remember { mutableStateOf(false) }
-    var view by remember { mutableStateOf<TerminalView?>(null) }
-    val state by current.state.collectAsState()
-
     Column(Modifier.fillMaxSize().background(Color(Palette.BACKGROUND))) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ScrollableTabRow(
@@ -86,9 +83,30 @@ fun TerminalScreen(
                     )
                 }
             }
-            IconButton(onClick = onNew) { Icon(Icons.Default.Add, "Новая сессия") }
+            IconButton(onClick = { onFiles(current) }) { Icon(Icons.Default.Folder, "Файлы", tint = Color(0xFFE0E0E0)) }
+            IconButton(onClick = onNew) { Icon(Icons.Default.Add, "Новая сессия", tint = Color(0xFFE0E0E0)) }
         }
+        TerminalPane(current, fontSize, onFontSize, onClose, onReconnect, Modifier.weight(1f))
+    }
+}
 
+/** Терминал одной сессии с панелью клавиш — без вкладок. */
+@Composable
+fun TerminalPane(
+    current: SshSession,
+    fontSize: Float,
+    onFontSize: (Float) -> Unit,
+    onClose: (SshSession) -> Unit,
+    onReconnect: (SshSession) -> Unit,
+    modifier: Modifier = Modifier,
+    autoKeyboard: Boolean = true,
+) {
+    var ctrl by remember { mutableStateOf(false) }
+    var alt by remember { mutableStateOf(false) }
+    var view by remember { mutableStateOf<TerminalView?>(null) }
+    val state by current.state.collectAsState()
+
+    Column(modifier.background(Color(Palette.BACKGROUND))) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val ctrlState = rememberUpdatedState(ctrl)
             val altState = rememberUpdatedState(alt)
@@ -110,7 +128,7 @@ fun TerminalScreen(
                     }
                     if (v.session !== current) {
                         v.session = current
-                        v.post { v.showKeyboard() }
+                        if (autoKeyboard) v.post { v.showKeyboard() }
                     }
                 },
             )

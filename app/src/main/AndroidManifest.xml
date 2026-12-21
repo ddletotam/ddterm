@@ -9,6 +9,18 @@
     <!-- Отпечаток для доступа к паролям и ключам. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
+    <!-- Какие приложения умеют править или показывать файл (Android 11+). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.EDIT" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:label="ddterm"
@@ -30,13 +42,23 @@
             </intent-filter>
         </activity>
 
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <service
             android:name=".SessionService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Открытые SSH-сессии терминала" />
+                android:value="Открытые SSH-сессии терминала и передачи файлов" />
         </service>
     </application>
 </manifest>

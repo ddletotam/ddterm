@@ -11,45 +11,83 @@ import android.os.Build
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import ru.letotam.ddterm.files.Transfer
+import ru.letotam.ddterm.files.TransferState
 
-/** Держит соединения живыми, пока приложение в фоне. */
+/** Держит соединения и передачи живыми, пока приложение в фоне. */
 class SessionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var nm: NotificationManager
 
+    @OptIn(FlowPreview::class)
     override fun onCreate() {
         super.onCreate()
-        val nm = getSystemService(NotificationManager::class.java)
+        nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Открытые сессии", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(CHANNEL, "Сессии и передачи", NotificationManager.IMPORTANCE_LOW),
         )
-        val n = notification(app.sessions.list.value.size)
+        val n = notification(app.sessions.list.value.size, null)
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(ID, n)
         }
         scope.launch {
-            app.sessions.list.collect { nm.notify(ID, notification(it.size)) }
+            combine(app.sessions.list, app.transfers.current) { s, t -> s.size to t }
+                .sample(300)
+                .collect { (count, t) ->
+                    if (!stopIfIdle()) nm.notify(ID, notification(count, t))
+                }
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CANCEL_TRANSFERS) app.transfers.cancelAll()
+        stopIfIdle()
+        return START_NOT_STICKY
+    }
 
-    private fun notification(count: Int): Notification {
+    /** Ни сессий, ни передач — сервис больше не нужен. */
+    private fun stopIfIdle(): Boolean {
+        if (app.needsForeground) return false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        return true
+    }
+
+    private fun notification(count: Int, t: Pair<Transfer, TransferState>?): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        return Notification.Builder(this, CHANNEL)
+        val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("ddterm")
-            .setContentText(sessionsText(count))
             .setContentIntent(open)
             .setOngoing(true)
-            .build()
+        val parts = mutableListOf<String>()
+        if (count > 0) parts += sessionsText(count)
+        if (t != null) {
+            val (tr, st) = t
+            val verb = if (tr.isDownload) "Скачивание" else "Загрузка"
+            parts += "$verb: ${tr.spec.title}"
+            if (st is TransferState.Running && st.total > 0) {
+                b.setProgress(1000, (st.done * 1000 / st.total).toInt().coerceIn(0, 1000), false)
+            } else b.setProgress(0, 0, true)
+            val cancel = PendingIntent.getService(
+                this, 1, Intent(this, SessionService::class.java).setAction(ACTION_CANCEL_TRANSFERS),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            b.addAction(Notification.Action.Builder(null, "Отменить передачи", cancel).build())
+        }
+        b.setContentText(parts.joinToString(" · ").ifEmpty { "Работает" })
+        return b.build()
     }
 
     override fun onDestroy() {
@@ -62,6 +100,7 @@ class SessionService : Service() {
     companion object {
         private const val CHANNEL = "sessions"
         private const val ID = 1
+        const val ACTION_CANCEL_TRANSFERS = "ru.letotam.ddterm.CANCEL_TRANSFERS"
 
         fun sessionsText(n: Int): String {
             val w = when {

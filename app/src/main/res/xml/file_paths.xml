@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Файлы для правки во внешних приложениях (ExternalEdits). -->
+<paths>
+    <cache-path name="edit" path="edit/" />
+</paths>

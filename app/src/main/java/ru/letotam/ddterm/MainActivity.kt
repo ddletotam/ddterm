@@ -1,6 +1,20 @@
 package ru.letotam.ddterm
 
 import android.Manifest
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import ru.letotam.ddterm.files.ExternalEdits
+import ru.letotam.ddterm.files.LocalFiles
+import ru.letotam.ddterm.files.RemoteEntry
+import ru.letotam.ddterm.files.TextFiles
+import ru.letotam.ddterm.ssh.Connector
+import ru.letotam.ddterm.ui.EditorScreen
+import ru.letotam.ddterm.ui.FilesActions
+import ru.letotam.ddterm.ui.FilesScreen
+import ru.letotam.ddterm.ui.TerminalPane
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -53,7 +67,13 @@ class MainActivity : ComponentActivity() {
         data class EditHost(val host: Host?) : Screen()
         data object Keys : Screen()
         data class Term(val sessionId: Int) : Screen()
+        data class Files(val host: Host, val back: Screen) : Screen()
+        data class Editor(val host: Host, val path: String, val back: Screen) : Screen()
     }
+
+    /** Правка во внешнем приложении вернулась изменённой — спросить. */
+    private var pendingEdit by mutableStateOf<ExternalEdits.Rec?>(null)
+    private var editConflict by mutableStateOf<ExternalEdits.Rec?>(null)
 
     private var screen by mutableStateOf<Screen>(Screen.Hosts)
     private val scope: CoroutineScope = MainScope()
@@ -68,6 +88,33 @@ class MainActivity : ComponentActivity() {
         if (text != null) pickedText?.invoke(text) else toast("Не удалось прочитать файл")
     }
 
+    private var onPickedFiles: ((List<Uri>) -> Unit)? = null
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) onPickedFiles?.invoke(uris)
+    }
+    private var onPickedFolder: ((Uri) -> Unit)? = null
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) onPickedFolder?.invoke(uri)
+    }
+    private var onSaveAs: ((Uri) -> Unit)? = null
+    private val saveAs = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        if (uri != null) onSaveAs?.invoke(uri)
+    }
+
+    private val filesActions = object : FilesActions {
+        override fun pickFiles(cb: (List<Uri>) -> Unit) { onPickedFiles = cb; pickFiles.launch(arrayOf("*/*")) }
+        override fun pickFolder(cb: (Uri) -> Unit) { onPickedFolder = cb; pickFolder.launch(null) }
+        override fun saveAs(name: String, cb: (Uri) -> Unit) { onSaveAs = cb; saveAs.launch(name) }
+        override fun openExternal(host: Host, entry: RemoteEntry) = this@MainActivity.openExternal(host, entry)
+        override fun openEditor(host: Host, path: String) { screen = Screen.Editor(host, path, screen) }
+        override fun describe(uri: Uri) = LocalFiles.describe(this@MainActivity, uri)
+        override fun walkTree(uri: Uri) = LocalFiles.walkTree(this@MainActivity, uri)
+        override fun toast(s: String) = this@MainActivity.toast(s)
+        override fun unlockFor(host: Host, action: () -> Unit) {
+            if (needsSecrets(host)) unlockThen(action) else action()
+        }
+    }
+
     private val prefs by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,6 +127,8 @@ class MainActivity : ComponentActivity() {
         val a = app
         // Вернулись из уведомления при открытых сессиях — сразу в терминал.
         a.sessions.list.value.lastOrNull()?.let { screen = Screen.Term(it.id) }
+
+        scope.launch { a.transfers.events.collect { toast(it.text) } }
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
@@ -101,6 +150,7 @@ class MainActivity : ComponentActivity() {
                             onEdit = { screen = Screen.EditHost(it) },
                             onKeys = { screen = Screen.Keys },
                             onSession = { screen = Screen.Term(it.id) },
+                            onFiles = { h -> openFiles(h, Screen.Hosts) },
                         )
                         is Screen.EditHost -> {
                             BackHandler { screen = Screen.Hosts }
@@ -154,9 +204,59 @@ class MainActivity : ComponentActivity() {
                                     onClose = { a.sessions.close(it.id) },
                                     onReconnect = { reconnect(it) },
                                     onNew = { screen = Screen.Hosts },
+                                    onFiles = { openFiles(it.host, Screen.Term(it.id)) },
                                 )
                             }
                         }
+                        is Screen.Files -> {
+                            BackHandler { screen = s.back }
+                            val session = sessions.lastOrNull { it.host.id == s.host.id }
+                            FilesScreen(
+                                app = a,
+                                host = s.host,
+                                session = session,
+                                actions = filesActions,
+                                onOpenTerminal = {
+                                    val ses = session ?: a.sessions.open(s.host)
+                                    if (resources.configuration.screenWidthDp < 600) screen = Screen.Term(ses.id)
+                                },
+                                onBack = { screen = s.back },
+                                terminal = {
+                                    if (session != null) TerminalPane(
+                                        current = session,
+                                        fontSize = prefs.getFloat("font", 13f),
+                                        onFontSize = { prefs.edit().putFloat("font", it).apply() },
+                                        onClose = { a.sessions.close(it.id) },
+                                        onReconnect = { reconnect(it) },
+                                        modifier = Modifier.fillMaxSize(),
+                                        autoKeyboard = false,
+                                    )
+                                },
+                            )
+                        }
+                        is Screen.Editor -> EditorScreen(
+                            app = a, host = s.host, path = s.path, toast = ::toast,
+                            unlock = ::unlockEditor,
+                            onBack = { screen = s.back },
+                        )
+                    }
+                    pendingEdit?.let { rec ->
+                        AlertDialog(
+                            onDismissRequest = {},
+                            title = { Text("«${rec.name}» изменён") },
+                            text = { Text("Загрузить изменения на ${rec.host.title}?\n${rec.remotePath}") },
+                            confirmButton = { TextButton(onClick = { pendingEdit = null; uploadEdit(rec, false) }) { Text("Загрузить") } },
+                            dismissButton = { TextButton(onClick = { pendingEdit = null; a.edits.dismiss(rec); checkEdits() }) { Text("Не загружать") } },
+                        )
+                    }
+                    editConflict?.let { rec ->
+                        AlertDialog(
+                            onDismissRequest = {},
+                            title = { Text("Файл изменился на сервере") },
+                            text = { Text("Пока вы правили «${rec.name}», его изменили на сервере. Записать вашу версию поверх?") },
+                            confirmButton = { TextButton(onClick = { editConflict = null; uploadEdit(rec, true) }) { Text("Перезаписать") } },
+                            dismissButton = { TextButton(onClick = { editConflict = null; a.edits.dismiss(rec); checkEdits() }) { Text("Отмена") } },
+                        )
                     }
                     prompt?.let { PromptDialog(it) }
                 }
@@ -169,12 +269,77 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onResume() {
+        super.onResume()
+        checkEdits()
+    }
+
     // ───────────────────────── Действия ─────────────────────────
 
+    private fun unlockEditor(action: () -> Unit) {
+        val h = (screen as? Screen.Editor)?.host ?: return
+        filesActions.unlockFor(h, action)
+    }
+
+    private fun needsSecrets(h: Host) = h.auth == AuthKind.KEY || app.vault.has(h.passwordSecret)
+
+    private fun openFiles(h: Host, back: Screen) {
+        val connected = app.sessions.list.value.any { it.host.id == h.id && it.connectedClient != null }
+        val go = { screen = Screen.Files(h, back) }
+        if (!connected && needsSecrets(h)) unlockThen(go) else go()
+    }
+
+    private fun openExternal(host: Host, entry: RemoteEntry) {
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val r = app.remotes.acquire(host)
+                    try { app.edits.prepare(r, entry) } finally { app.remotes.release(r) }
+                }
+            }
+            res.onSuccess { (_, uri) ->
+                val ext = entry.name.substringAfterLast('.', "").lowercase()
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "text/plain"
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                val edit = Intent(Intent.ACTION_EDIT).setDataAndType(uri, mime).addFlags(flags)
+                val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(flags)
+                // Редакторов может не быть — тогда хотя бы просмотр.
+                val canEdit = packageManager.queryIntentActivities(edit, 0).isNotEmpty()
+                val canView = packageManager.queryIntentActivities(view, 0).isNotEmpty()
+                when {
+                    canEdit -> startActivity(Intent.createChooser(edit, "Править «${entry.name}»"))
+                    canView -> startActivity(Intent.createChooser(view, "Открыть «${entry.name}»"))
+                    else -> toast("Нет приложения для этого файла")
+                }
+            }.onFailure { toast("Не открыть: ${Connector.describe(it)}") }
+        }
+    }
+
+    private fun checkEdits() {
+        if (pendingEdit != null || editConflict != null) return
+        pendingEdit = app.edits.changed().firstOrNull()
+    }
+
+    private fun uploadEdit(rec: ExternalEdits.Rec, force: Boolean) {
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val r = app.remotes.acquire(rec.host)
+                    try { app.edits.upload(r, rec, force) } finally { app.remotes.release(r) }
+                }
+            }
+            res.onSuccess {
+                when (it) {
+                    is TextFiles.Saved.Ok -> { toast("«${rec.name}» загружен на сервер"); checkEdits() }
+                    is TextFiles.Saved.Conflict -> editConflict = rec
+                }
+            }.onFailure { toast("Не загружено: ${Connector.describe(it)}"); app.edits.dismiss(rec) }
+        }
+    }
+
     private fun connect(h: Host) {
-        val needsSecrets = h.auth == AuthKind.KEY || app.vault.has(h.passwordSecret)
         val go = { screen = Screen.Term(app.sessions.open(h).id) }
-        if (needsSecrets) unlockThen(go) else go()
+        if (needsSecrets(h)) unlockThen(go) else go()
     }
 
     private fun reconnect(s: SshSession) {
